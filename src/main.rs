@@ -3,13 +3,21 @@
 //! Tuned for older hardware (Intel HD Graphics 4600 / Haswell).
 
 use bytemuck::{Pod, Zeroable};
-use std::sync::Arc;
-use wgpu::util::DeviceExt;
+use std::{io::Write, sync::Arc};
+use wgpu::{
+    util::{self, DeviceExt},
+    Backends, BindingResource, BindingType, BufferBindingType, BufferUsages, Color, ColorWrites,
+    CurrentSurfaceTexture, ExperimentalFeatures, Features, FilterMode, Instance,
+    InstanceDescriptor, InstanceFlags, Limits, LoadOp, MultisampleState, PowerPreference,
+    PresentMode, PrimitiveTopology, SamplerBindingType, ShaderSource, ShaderStages,
+    StorageTextureAccess, StoreOp, SurfaceColorSpace, TextureDimension, TextureFormat,
+    TextureSampleType, TextureUsages, TextureViewDescriptor, TextureViewDimension, Trace,
+};
 use winit::{
     application::ApplicationHandler,
     dpi::LogicalSize,
     event::WindowEvent,
-    event_loop::{ActiveEventLoop, EventLoop},
+    event_loop::{ActiveEventLoop, ControlFlow, EventLoop},
     keyboard::{KeyCode, PhysicalKey},
     window::{Window, WindowId},
 };
@@ -84,14 +92,14 @@ struct CameraUniform {
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
 struct GpuSphere {
-    center: [f32; 3],  // offset 0
-    radius: f32,       // offset 12
-    mat_type: u32,     // offset 16
-    _pad0: u32,        // offset 20 (WGSL alignment)
-    _pad1: u32,        // offset 24
-    _pad2: u32,        // offset 28
-    albedo: [f32; 3],  // offset 32
-    fuzz_or_ior: f32,  // offset 44
+    center: [f32; 3], // offset 0
+    radius: f32,      // offset 12
+    mat_type: u32,    // offset 16
+    _pad0: u32,       // offset 20 (WGSL alignment)
+    _pad1: u32,       // offset 24
+    _pad2: u32,       // offset 28
+    albedo: [f32; 3], // offset 32
+    fuzz_or_ior: f32, // offset 44
 }
 
 // ---------------------------------------------------------------------------
@@ -111,8 +119,8 @@ fn clear_accum_view(device: &wgpu::Device, queue: &wgpu::Queue, view: &wgpu::Tex
                 // wgpu 30: depth_slice field is required (None for 2D).
                 depth_slice: None,
                 ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
-                    store: wgpu::StoreOp::Store,
+                    load: LoadOp::Clear(Color::BLACK),
+                    store: StoreOp::Store,
                 },
             })],
             depth_stencil_attachment: None,
@@ -135,11 +143,11 @@ fn create_accum_texture(device: &wgpu::Device, width: u32, height: u32) -> wgpu:
         },
         mip_level_count: 1,
         sample_count: 1,
-        dimension: wgpu::TextureDimension::D2,
-        format: wgpu::TextureFormat::Rgba16Float,
-        usage: wgpu::TextureUsages::STORAGE_BINDING
-            | wgpu::TextureUsages::TEXTURE_BINDING
-            | wgpu::TextureUsages::RENDER_ATTACHMENT,
+        dimension: TextureDimension::D2,
+        format: TextureFormat::Rgba16Float,
+        usage: TextureUsages::STORAGE_BINDING
+            | TextureUsages::TEXTURE_BINDING
+            | TextureUsages::RENDER_ATTACHMENT,
         view_formats: &[],
     })
 }
@@ -210,8 +218,8 @@ impl Default for App {
             render_bind_group_b: None,
             write_to_b: true,
 
-            width: 800,
-            height: 450,
+            width: 1366,
+            height: 768,
             frame_index: 0,
             samples_per_dispatch: 1,
             max_depth: 10,
@@ -389,13 +397,13 @@ impl App {
         // wgpu 30: Instance::new takes InstanceDescriptor by value, and
         // InstanceDescriptor does not implement Default. Use the helper
         // constructor, overriding only the fields we care about.
-        let mut flags = wgpu::InstanceFlags::from_env_or_default();
-        flags |= wgpu::InstanceFlags::ALLOW_UNDERLYING_NONCOMPLIANT_ADAPTER;
-        
-        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
-            backends: wgpu::Backends::VULKAN | wgpu::Backends::GL,
+        let mut flags = InstanceFlags::from_env_or_default();
+        flags |= InstanceFlags::ALLOW_UNDERLYING_NONCOMPLIANT_ADAPTER;
+
+        let instance = Instance::new(wgpu::InstanceDescriptor {
+            backends: Backends::VULKAN | Backends::GL,
             flags,
-            ..wgpu::InstanceDescriptor::new_without_display_handle()
+            ..InstanceDescriptor::new_without_display_handle()
         });
 
         let surface = instance
@@ -404,7 +412,7 @@ impl App {
 
         // wgpu 30: RequestAdapterOptions has a new required field.
         let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-            power_preference: wgpu::PowerPreference::HighPerformance,
+            power_preference: PowerPreference::HighPerformance,
             compatible_surface: Some(&surface),
             force_fallback_adapter: false,
             apply_limit_buckets: false,
@@ -420,25 +428,22 @@ impl App {
         println!("===============");
 
         let adapter_features = adapter.features();
-        let features = if adapter_features
-            .contains(wgpu::Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES)
-        {
-            wgpu::Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES
-        } else {
-            wgpu::Features::empty()
-        };
+        let features =
+            if adapter_features.contains(Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES) {
+                Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES
+            } else {
+                Features::empty()
+            };
 
         // wgpu 30: DeviceDescriptor has a new `experimental_features` field.
-        let (device, queue) = pollster::block_on(adapter.request_device(
-            &wgpu::DeviceDescriptor {
-                label: Some("Rayforge Device"),
-                required_features: features,
-                required_limits: wgpu::Limits::downlevel_defaults(),
-                memory_hints: Default::default(),
-                trace: wgpu::Trace::Off,
-                experimental_features: wgpu::ExperimentalFeatures::default(),
-            },
-        ))
+        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+            label: Some("Rayforge Device"),
+            required_features: features,
+            required_limits: Limits::downlevel_defaults(),
+            memory_hints: Default::default(),
+            trace: Trace::Off,
+            experimental_features: ExperimentalFeatures::default(),
+        }))
         .expect("Failed to create device");
 
         let size = window.inner_size();
@@ -455,15 +460,15 @@ impl App {
 
         // wgpu 30: SurfaceConfiguration has a new `color_space` field.
         let config = wgpu::SurfaceConfiguration {
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            usage: TextureUsages::RENDER_ATTACHMENT,
             format: surface_format,
             width: self.width,
             height: self.height,
-            present_mode: wgpu::PresentMode::Fifo,
+            present_mode: PresentMode::Fifo,
             alpha_mode: surface_caps.alpha_modes[0],
             view_formats: vec![],
             desired_maximum_frame_latency: 2,
-            color_space: wgpu::SurfaceColorSpace::Srgb,
+            color_space: SurfaceColorSpace::Srgb,
         };
         surface.configure(&device, &config);
 
@@ -476,22 +481,22 @@ impl App {
         clear_accum_view(&device, &queue, &accum_view_b);
 
         let camera_uniform = self.build_camera_uniform();
-        let camera_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        let camera_buffer = device.create_buffer_init(&util::BufferInitDescriptor {
             label: Some("Camera Uniform"),
             contents: bytemuck::bytes_of(&camera_uniform),
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
         });
 
         let spheres = Self::scene_spheres();
-        let sphere_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        let sphere_buffer = device.create_buffer_init(&util::BufferInitDescriptor {
             label: Some("Spheres"),
             contents: bytemuck::cast_slice(&spheres),
-            usage: wgpu::BufferUsages::STORAGE,
+            usage: BufferUsages::STORAGE,
         });
 
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("Path Tracer"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("shader.wgsl").into()),
+            source: ShaderSource::Wgsl(include_str!("shader.wgsl").into()),
         });
 
         let compute_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -499,9 +504,9 @@ impl App {
             entries: &[
                 wgpu::BindGroupLayoutEntry {
                     binding: 0,
-                    visibility: wgpu::ShaderStages::COMPUTE,
-                    ty: wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Uniform,
+                    visibility: ShaderStages::COMPUTE,
+                    ty: BindingType::Buffer {
+                        ty: BufferBindingType::Uniform,
                         has_dynamic_offset: false,
                         min_binding_size: None,
                     },
@@ -509,9 +514,9 @@ impl App {
                 },
                 wgpu::BindGroupLayoutEntry {
                     binding: 1,
-                    visibility: wgpu::ShaderStages::COMPUTE,
-                    ty: wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Storage { read_only: true },
+                    visibility: ShaderStages::COMPUTE,
+                    ty: BindingType::Buffer {
+                        ty: BufferBindingType::Storage { read_only: true },
                         has_dynamic_offset: false,
                         min_binding_size: None,
                     },
@@ -519,21 +524,21 @@ impl App {
                 },
                 wgpu::BindGroupLayoutEntry {
                     binding: 2,
-                    visibility: wgpu::ShaderStages::COMPUTE,
-                    ty: wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Float { filterable: false },
-                        view_dimension: wgpu::TextureViewDimension::D2,
+                    visibility: ShaderStages::COMPUTE,
+                    ty: BindingType::Texture {
+                        sample_type: TextureSampleType::Float { filterable: false },
+                        view_dimension: TextureViewDimension::D2,
                         multisampled: false,
                     },
                     count: None,
                 },
                 wgpu::BindGroupLayoutEntry {
                     binding: 3,
-                    visibility: wgpu::ShaderStages::COMPUTE,
-                    ty: wgpu::BindingType::StorageTexture {
-                        access: wgpu::StorageTextureAccess::WriteOnly,
-                        format: wgpu::TextureFormat::Rgba16Float,
-                        view_dimension: wgpu::TextureViewDimension::D2,
+                    visibility: ShaderStages::COMPUTE,
+                    ty: BindingType::StorageTexture {
+                        access: StorageTextureAccess::WriteOnly,
+                        format: TextureFormat::Rgba16Float,
+                        view_dimension: TextureViewDimension::D2,
                     },
                     count: None,
                 },
@@ -573,11 +578,11 @@ impl App {
                     },
                     wgpu::BindGroupEntry {
                         binding: 2,
-                        resource: wgpu::BindingResource::TextureView(input),
+                        resource: BindingResource::TextureView(input),
                     },
                     wgpu::BindGroupEntry {
                         binding: 3,
-                        resource: wgpu::BindingResource::TextureView(output),
+                        resource: BindingResource::TextureView(output),
                     },
                 ],
             })
@@ -587,8 +592,8 @@ impl App {
 
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("Display Sampler"),
-            mag_filter: wgpu::FilterMode::Linear,
-            min_filter: wgpu::FilterMode::Linear,
+            mag_filter: FilterMode::Linear,
+            min_filter: FilterMode::Linear,
             ..Default::default()
         });
 
@@ -597,18 +602,18 @@ impl App {
             entries: &[
                 wgpu::BindGroupLayoutEntry {
                     binding: 0,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                        view_dimension: wgpu::TextureViewDimension::D2,
+                    visibility: ShaderStages::FRAGMENT,
+                    ty: BindingType::Texture {
+                        sample_type: TextureSampleType::Float { filterable: true },
+                        view_dimension: TextureViewDimension::D2,
                         multisampled: false,
                     },
                     count: None,
                 },
                 wgpu::BindGroupLayoutEntry {
                     binding: 1,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    visibility: ShaderStages::FRAGMENT,
+                    ty: BindingType::Sampler(SamplerBindingType::Filtering),
                     count: None,
                 },
             ],
@@ -623,7 +628,7 @@ impl App {
 
         let display_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("Display Shader"),
-            source: wgpu::ShaderSource::Wgsl(
+            source: ShaderSource::Wgsl(
                 r#"
                 @group(0) @binding(0) var t_accum: texture_2d<f32>;
                 @group(0) @binding(1) var s_accum: sampler;
@@ -670,16 +675,16 @@ impl App {
                 targets: &[Some(wgpu::ColorTargetState {
                     format: surface_format,
                     blend: None,
-                    write_mask: wgpu::ColorWrites::ALL,
+                    write_mask: ColorWrites::ALL,
                 })],
                 compilation_options: Default::default(),
             }),
             primitive: wgpu::PrimitiveState {
-                topology: wgpu::PrimitiveTopology::TriangleList,
+                topology: PrimitiveTopology::TriangleList,
                 ..Default::default()
             },
             depth_stencil: None,
-            multisample: wgpu::MultisampleState::default(),
+            multisample: MultisampleState::default(),
             multiview_mask: None,
             cache: None,
         });
@@ -691,11 +696,11 @@ impl App {
                 entries: &[
                     wgpu::BindGroupEntry {
                         binding: 0,
-                        resource: wgpu::BindingResource::TextureView(view),
+                        resource: BindingResource::TextureView(view),
                     },
                     wgpu::BindGroupEntry {
                         binding: 1,
-                        resource: wgpu::BindingResource::Sampler(&sampler),
+                        resource: BindingResource::Sampler(&sampler),
                     },
                 ],
             })
@@ -784,11 +789,11 @@ impl App {
                     },
                     wgpu::BindGroupEntry {
                         binding: 2,
-                        resource: wgpu::BindingResource::TextureView(input),
+                        resource: BindingResource::TextureView(input),
                     },
                     wgpu::BindGroupEntry {
                         binding: 3,
-                        resource: wgpu::BindingResource::TextureView(output),
+                        resource: BindingResource::TextureView(output),
                     },
                 ],
             })
@@ -809,11 +814,11 @@ impl App {
                 entries: &[
                     wgpu::BindGroupEntry {
                         binding: 0,
-                        resource: wgpu::BindingResource::TextureView(view),
+                        resource: BindingResource::TextureView(view),
                     },
                     wgpu::BindGroupEntry {
                         binding: 1,
-                        resource: wgpu::BindingResource::Sampler(sampler),
+                        resource: BindingResource::Sampler(sampler),
                     },
                 ],
             })
@@ -846,9 +851,9 @@ impl App {
         // wgpu 30: get_current_texture returns CurrentSurfaceTexture (not Result).
         // SurfaceError is gone.
         let frame = match surface.get_current_texture() {
-            wgpu::CurrentSurfaceTexture::Success(frame) => frame,
-            wgpu::CurrentSurfaceTexture::Suboptimal(frame) => frame,
-            wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
+            CurrentSurfaceTexture::Success(frame) => frame,
+            CurrentSurfaceTexture::Suboptimal(frame) => frame,
+            CurrentSurfaceTexture::Outdated | CurrentSurfaceTexture::Lost => {
                 let size = self.window.as_ref().unwrap().inner_size();
                 self.resize(size.width, size.height);
                 return;
@@ -856,9 +861,7 @@ impl App {
             _ => return,
         };
 
-        let view = frame
-            .texture
-            .create_view(&wgpu::TextureViewDescriptor::default());
+        let view = frame.texture.create_view(&TextureViewDescriptor::default());
 
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
             label: Some("Frame Encoder"),
@@ -897,8 +900,8 @@ impl App {
                     // wgpu 30: new required field.
                     depth_slice: None,
                     ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
-                        store: wgpu::StoreOp::Store,
+                        load: LoadOp::Clear(Color::BLACK),
+                        store: StoreOp::Store,
                     },
                 })],
                 depth_stencil_attachment: None,
@@ -924,7 +927,7 @@ impl App {
                 "\rSamples: {:5}   ",
                 self.frame_index * self.samples_per_dispatch
             );
-            let _ = std::io::Write::flush(&mut std::io::stdout());
+            let _ = Write::flush(&mut std::io::stdout());
         }
     }
 }
@@ -999,22 +1002,35 @@ impl ApplicationHandler for App {
                             moved = true;
                         }
                         PhysicalKey::Code(KeyCode::KeyS) => {
-                            offset = [-fwd[0] * move_step, -fwd[1] * move_step, -fwd[2] * move_step];
+                            offset = [
+                                -fwd[0] * move_step,
+                                -fwd[1] * move_step,
+                                -fwd[2] * move_step,
+                            ];
                             moved = true;
                         }
                         PhysicalKey::Code(KeyCode::KeyA) => {
-                            offset = [-right[0] * move_step, -right[1] * move_step, -right[2] * move_step];
+                            offset = [
+                                -right[0] * move_step,
+                                -right[1] * move_step,
+                                -right[2] * move_step,
+                            ];
                             moved = true;
                         }
                         PhysicalKey::Code(KeyCode::KeyD) => {
-                            offset = [right[0] * move_step, right[1] * move_step, right[2] * move_step];
+                            offset = [
+                                right[0] * move_step,
+                                right[1] * move_step,
+                                right[2] * move_step,
+                            ];
                             moved = true;
                         }
                         PhysicalKey::Code(KeyCode::Space) => {
                             offset = [up[0] * move_step, up[1] * move_step, up[2] * move_step];
                             moved = true;
                         }
-                        PhysicalKey::Code(KeyCode::ShiftLeft) | PhysicalKey::Code(KeyCode::ShiftRight) => {
+                        PhysicalKey::Code(KeyCode::ShiftLeft)
+                        | PhysicalKey::Code(KeyCode::ShiftRight) => {
                             offset = [-up[0] * move_step, -up[1] * move_step, -up[2] * move_step];
                             moved = true;
                         }
@@ -1074,7 +1090,7 @@ fn main() {
     env_logger::init();
 
     let event_loop = EventLoop::new().expect("Failed to create event loop");
-    event_loop.set_control_flow(winit::event_loop::ControlFlow::Poll);
+    event_loop.set_control_flow(ControlFlow::Poll);
 
     let mut app = App::default();
     event_loop.run_app(&mut app).expect("Event loop error");
