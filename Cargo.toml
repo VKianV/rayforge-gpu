@@ -1,11 +1,10 @@
 [package]
-name = "rayforge_gpu"
+name = "rayforge-gpu"
 version = "0.1.0"
 edition = "2021"
 
 [dependencies]
 wgpu = "30"
-wesl = "0.6"
 winit = "0.30"
 pollster = "1"
 bytemuck = { version = "1.23", features = ["derive"] }

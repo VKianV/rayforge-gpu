@@ -13,6 +13,8 @@ use wgpu::{
     StorageTextureAccess, StoreOp, SurfaceColorSpace, TextureDimension, TextureFormat,
     TextureSampleType, TextureUsages, TextureViewDescriptor, TextureViewDimension, Trace,
 };
+#[cfg(not(target_arch = "wasm32"))]
+use winit::event_loop;
 use winit::{
     application::ApplicationHandler,
     dpi::LogicalSize,
@@ -221,7 +223,7 @@ impl Default for App {
             width: 1366,
             height: 768,
             frame_index: 0,
-            samples_per_dispatch: 1,
+            samples_per_dispatch: 8,
             max_depth: 10,
 
             lookfrom: [-2.0, 2.0, 1.0],
@@ -393,22 +395,31 @@ impl App {
         ]
     }
 
-    fn init_wgpu(&mut self, window: Arc<Window>) {
+    fn init_wgpu(
+        &mut self,
+        window: Arc<Window>,
+        #[cfg(not(target_arch = "wasm32"))] display_handle: event_loop::OwnedDisplayHandle,
+    ) {
         // wgpu 30: Instance::new takes InstanceDescriptor by value, and
         // InstanceDescriptor does not implement Default. Use the helper
         // constructor, overriding only the fields we care about.
         let mut flags = InstanceFlags::from_env_or_default();
         flags |= InstanceFlags::ALLOW_UNDERLYING_NONCOMPLIANT_ADAPTER;
 
-        let instance = Instance::new(wgpu::InstanceDescriptor {
-            backends: Backends::VULKAN | Backends::GL,
+        let instance_descriptor = InstanceDescriptor {
+            backends: Backends::GL,
             flags,
             ..InstanceDescriptor::new_without_display_handle()
-        });
+        };
 
-        let surface = instance
-            .create_surface(window.clone())
-            .expect("Failed to create surface");
+        #[cfg(not(target_arch = "wasm32"))]
+        let instance_descriptor = instance_descriptor.with_display_handle(Box::new(display_handle));
+        let instance = Instance::new(instance_descriptor);
+        let surface = instance.create_surface(window.clone()).unwrap();
+
+        // let surface = instance
+        //     .create_surface(window.clone())
+        //     .expect("Failed to create surface");
 
         // wgpu 30: RequestAdapterOptions has a new required field.
         let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
@@ -952,7 +963,7 @@ impl ApplicationHandler for App {
                 .expect("Failed to create window"),
         );
 
-        self.init_wgpu(window);
+        self.init_wgpu(window, event_loop.owned_display_handle());
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
