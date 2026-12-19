@@ -3,17 +3,17 @@
 
 struct CameraUniform {
     lookfrom: vec3<f32>,
-    _pad0: f32,
+    pad0: f32,
     lookat: vec3<f32>,
-    _pad1: f32,
+    pad1: f32,
     vup: vec3<f32>,
     vfov: f32,
     pixel_delta_u: vec3<f32>,
-    _pad2: f32,
+    pad2: f32,
     pixel_delta_v: vec3<f32>,
-    _pad3: f32,
+    pad3: f32,
     top_left_pixel: vec3<f32>,
-    _pad4: f32,
+    pad4: f32,
     defocus_disk_u: vec3<f32>,
     defocus_angle: f32,
     defocus_disk_v: vec3<f32>,
@@ -23,9 +23,9 @@ struct CameraUniform {
     samples_per_pixel: u32,
     max_depth: u32,
     frame_index: u32,
-    _pad5: u32,
-    _pad6: u32,
-    _pad7: u32,
+    pad5: u32,
+    pad6: u32,
+    pad7: u32,
 }
 
 struct Sphere {
@@ -58,17 +58,21 @@ struct ScatterResult {
 }
 
 // Ping-pong: read from accum_in, write to accum_out.
-@group(0) @binding(0) var<uniform> camera: CameraUniform;
-@group(0) @binding(1) var<storage, read> spheres: array<Sphere>;
-@group(0) @binding(2) var accum_in: texture_2d<f32>;
-@group(0) @binding(3) var accum_out: texture_storage_2d<rgba16float, write>;
+@group(0) @binding(0)
+var<uniform> camera: CameraUniform;
+@group(0) @binding(1)
+var<storage, read> spheres: array<Sphere>;
+@group(0) @binding(2)
+var accum_in: texture_2d<f32>;
+@group(0) @binding(3)
+var accum_out: texture_storage_2d<rgba16float, write>;
 
 @compute @workgroup_size(8, 8, 1)
 fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     let x = gid.x;
     let y = gid.y;
 
-    if (x >= camera.image_width || y >= camera.image_height) {
+    if x >= camera.image_width || y >= camera.image_height {
         return;
     }
 
@@ -77,7 +81,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
 
     var pixel_color = vec3<f32>(0.0, 0.0, 0.0);
 
-    for (var s = 0u; s < camera.samples_per_pixel; s++) {
+    for(var s = 0u; s < camera.samples_per_pixel; s++) {
         let r = get_ray(f32(x), f32(y), &seed);
         pixel_color += ray_color(r, camera.max_depth, &seed);
     }
@@ -87,7 +91,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     // Ping-pong accumulation: read previous frame from accum_in,
     // write the updated running average to accum_out.
     // Note: textureLoad for texture_2d requires the mip level (0) as the 3rd argument.
-    let prev  = textureLoad(accum_in, vec2<i32>(i32(x), i32(y)), 0);
+    let prev = textureLoad(accum_in, vec2<i32>(i32(x), i32(y)), 0);
     let frame = f32(camera.frame_index);
     let blended = (prev.rgb * frame + pixel_color) / (frame + 1.0);
 
@@ -98,17 +102,17 @@ fn scatter(r_in: Ray, rec: HitRecord, seed: ptr<function, u32>) -> ScatterResult
     var result: ScatterResult;
     result.absorbed = false;
 
-    if (rec.mat_type == 0u) {
+    if rec.mat_type == 0u {
         var dir = rec.normal + rand_in_unit_sphere(seed);
-        if (dot(dir, dir) < 1e-16) {
+        if dot(dir, dir) < 1e-16 {
             dir = rec.normal;
         }
         result.scattered = Ray(rec.p, dir);
         result.attenuation = rec.albedo;
-    } else if (rec.mat_type == 1u) {
+    } else if rec.mat_type == 1u {
         let reflected = reflect(normalize(r_in.direction), rec.normal)
-                      + rec.fuzz_or_ior * rand_in_unit_sphere(seed);
-        if (dot(reflected, rec.normal) <= 0.0) {
+            + rec.fuzz_or_ior * rand_in_unit_sphere(seed);
+        if dot(reflected, rec.normal) <= 0.0 {
             result.absorbed = true;
             return result;
         }
@@ -122,7 +126,7 @@ fn scatter(r_in: Ray, rec: HitRecord, seed: ptr<function, u32>) -> ScatterResult
 
         let cannot_refract = ri * sin_theta > 1.0;
         var direction: vec3<f32>;
-        if (cannot_refract || reflectance(cos_theta, ri) > rand_f32(seed)) {
+        if cannot_refract || reflectance(cos_theta, ri) > rand_f32(seed) {
             direction = reflect(unit_dir, rec.normal);
         } else {
             direction = refract(unit_dir, rec.normal, ri);
@@ -138,10 +142,10 @@ fn ray_color(r: Ray, max_depth: u32, seed: ptr<function, u32>) -> vec3<f32> {
     var attenuation = vec3<f32>(1.0, 1.0, 1.0);
     var color = vec3<f32>(0.0, 0.0, 0.0);
 
-    for (var depth = 0u; depth < max_depth; depth++) {
+    for(var depth = 0u; depth < max_depth; depth++) {
         let rec = hit_world(current_ray, 0.001, 1e30);
 
-        if (rec.t < 0.0) {
+        if rec.t < 0.0 {
             let unit_dir = normalize(current_ray.direction);
             let a = 0.5 * (unit_dir.y + 1.0);
             let bg = (1.0 - a) * vec3<f32>(1.0, 1.0, 1.0) + a * vec3<f32>(0.5, 0.7, 1.0);
@@ -150,7 +154,7 @@ fn ray_color(r: Ray, max_depth: u32, seed: ptr<function, u32>) -> vec3<f32> {
         }
 
         let sc = scatter(current_ray, rec, seed);
-        if (sc.absorbed) {
+        if sc.absorbed {
             color = vec3<f32>(0.0, 0.0, 0.0);
             break;
         }
@@ -166,12 +170,11 @@ fn get_ray(pixel_x: f32, pixel_y: f32, seed: ptr<function, u32>) -> Ray {
     let ox = rand_f32(seed) - 0.5;
     let oy = rand_f32(seed) - 0.5;
 
-    let pixel_sample = camera.top_left_pixel
-                     + (pixel_x + ox) * camera.pixel_delta_u
-                     + (pixel_y + oy) * camera.pixel_delta_v;
+    let pixel_sample = camera.top_left_pixel + (pixel_x + ox) * camera.pixel_delta_u
+        + (pixel_y + oy) * camera.pixel_delta_v;
 
     var origin = camera.lookfrom;
-    if (camera.defocus_angle > 0.0) {
+    if camera.defocus_angle > 0.0 {
         let p = rand_in_unit_disk(seed);
         origin = camera.lookfrom + p.x * camera.defocus_disk_u + p.y * camera.defocus_disk_v;
     }
@@ -211,12 +214,12 @@ fn rand_in_unit_sphere(seed: ptr<function, u32>) -> vec3<f32> {
     var p: vec3<f32>;
     loop {
         p = vec3<f32>(
-            rand_f32(seed) * 2.0 - 1.0,
-            rand_f32(seed) * 2.0 - 1.0,
-            rand_f32(seed) * 2.0 - 1.0
-        );
+                rand_f32(seed) * 2.0 - 1.0,
+                rand_f32(seed) * 2.0 - 1.0,
+                rand_f32(seed) * 2.0 - 1.0,
+            );
         let lensq = dot(p, p);
-        if (lensq < 1.0 && lensq > 1e-32) {
+        if lensq < 1.0 && lensq > 1e-32 {
             break;
         }
     }
@@ -226,13 +229,9 @@ fn rand_in_unit_sphere(seed: ptr<function, u32>) -> vec3<f32> {
 fn rand_in_unit_disk(seed: ptr<function, u32>) -> vec3<f32> {
     var p: vec3<f32>;
     loop {
-        p = vec3<f32>(
-            rand_f32(seed) * 2.0 - 1.0,
-            rand_f32(seed) * 2.0 - 1.0,
-            0.0
-        );
+        p = vec3<f32>(rand_f32(seed) * 2.0 - 1.0, rand_f32(seed) * 2.0 - 1.0, 0.0);
         let lensq = dot(p, p);
-        if (lensq < 1.0 && lensq > 1e-32) {
+        if lensq < 1.0 && lensq > 1e-32 {
             break;
         }
     }
@@ -245,7 +244,7 @@ fn ray_at(r: Ray, t: f32) -> vec3<f32> {
 
 fn set_face_normal(r: Ray, outward_normal: vec3<f32>) -> vec3<f32> {
     let front = dot(r.direction, outward_normal) < 0.0;
-    if (front) {
+    if front {
         return outward_normal;
     }
     return -outward_normal;
@@ -261,15 +260,15 @@ fn hit_sphere(s: Sphere, r: Ray, t_min: f32, t_max: f32) -> HitRecord {
     let c = dot(oc, oc) - s.radius * s.radius;
     let discriminant = half_b * half_b - a * c;
 
-    if (discriminant < 0.0) {
+    if discriminant < 0.0 {
         return rec;
     }
 
     let sqrtd = sqrt(discriminant);
     var root = (half_b - sqrtd) / a;
-    if (root <= t_min || root >= t_max) {
+    if root <= t_min || root >= t_max {
         root = (half_b + sqrtd) / a;
-        if (root <= t_min || root >= t_max) {
+        if root <= t_min || root >= t_max {
             return rec;
         }
     }
@@ -291,15 +290,15 @@ fn hit_world(r: Ray, t_min: f32, t_max: f32) -> HitRecord {
     var hit_anything = false;
 
     let count = arrayLength(&spheres);
-    for (var i = 0u; i < count; i++) {
+    for(var i = 0u; i < count; i++) {
         let rec = hit_sphere(spheres[i], r, t_min, closest.t);
-        if (rec.t > 0.0) {
+        if rec.t > 0.0 {
             hit_anything = true;
             closest = rec;
         }
     }
 
-    if (!hit_anything) {
+    if !hit_anything {
         closest.t = -1.0;
     }
     return closest;

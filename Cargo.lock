@@ -1479,7 +1479,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "rayforge-gpu"
+name = "rayforge-wgpu"
 version = "0.1.0"
 dependencies = [
  "bytemuck",
