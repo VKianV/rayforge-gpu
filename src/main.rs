@@ -47,11 +47,11 @@ struct CameraUniform {
     vup: [f32; 3],
     vfov: f32,
     pixel_delta_u: [f32; 3],
-    _pad2: f32,
+    pad2: f32,
     pixel_delta_v: [f32; 3],
-    _pad3: f32,
+    pad3: f32,
     top_left_pixel: [f32; 3],
-    _pad4: f32,
+    pad4: f32,
     defocus_disk_u: [f32; 3],
     defocus_angle: f32,
     defocus_disk_v: [f32; 3],
@@ -228,9 +228,9 @@ impl App {
             usage: BufferUsages::STORAGE,
         });
 
-        let shader = device.create_shader_module(ShaderModuleDescriptor {
-            label: Some("Path Tracer"),
-            source: ShaderSource::Wgsl(include_str!("shader.wgsl").into()),
+        let compute_shader = device.create_shader_module(ShaderModuleDescriptor {
+            label: Some("Compute Shader"),
+            source: ShaderSource::Wgsl(include_str!("shaders/compute_shader.wgsl").into()),
         });
 
         let compute_bgl = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
@@ -290,7 +290,7 @@ impl App {
         let compute_pipeline = device.create_compute_pipeline(&ComputePipelineDescriptor {
             label: Some("Compute Pipeline"),
             layout: Some(&compute_pipeline_layout),
-            module: &shader,
+            module: &compute_shader,
             entry_point: Some("main"),
             compilation_options: Default::default(),
             cache: None,
@@ -360,35 +360,7 @@ impl App {
 
         let display_shader = device.create_shader_module(ShaderModuleDescriptor {
             label: Some("Display Shader"),
-            source: ShaderSource::Wgsl(
-                r#"
-            @group(0) @binding(0) var t_accum: texture_2d<f32>;
-            @group(0) @binding(1) var s_accum: sampler;
-
-            struct VertexOutput {
-                @builtin(position) position: vec4<f32>,
-                @location(0) uv: vec2<f32>,
-            }
-
-            @vertex
-            fn vs_main(@builtin(vertex_index) idx: u32) -> VertexOutput {
-                var out: VertexOutput;
-                let x = f32(i32(idx & 1u) * 4 - 1);
-                let y = f32(i32(idx >> 1u) * 4 - 1);
-                out.position = vec4<f32>(x, y, 0.0, 1.0);
-                out.uv = vec2<f32>((x + 1.0) * 0.5, (1.0 - y) * 0.5);
-                return out;
-            }
-
-            @fragment
-            fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
-                let color = textureSample(t_accum, s_accum, in.uv).rgb;
-                let gamma = sqrt(max(color, vec3<f32>(0.0)));
-                return vec4<f32>(gamma, 1.0);
-            }
-            "#
-                .into(),
-            ),
+            source: ShaderSource::Wgsl(include_str!("shaders/display_shader.wgsl").into()),
         });
 
         // wgpu 30: `multiview` was renamed to `multiview_mask`.
@@ -557,11 +529,11 @@ impl App {
             vup: self.vup,
             vfov: self.vfov,
             pixel_delta_u,
-            _pad2: 0.0,
+            pad2: 0.0,
             pixel_delta_v,
-            _pad3: 0.0,
+            pad3: 0.0,
             top_left_pixel,
-            _pad4: 0.0,
+            pad4: 0.0,
             defocus_disk_u,
             defocus_angle: self.defocus_angle,
             defocus_disk_v,
