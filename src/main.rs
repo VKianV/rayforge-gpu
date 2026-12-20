@@ -127,14 +127,11 @@ impl App {
         window: Arc<Window>,
         #[cfg(not(target_arch = "wasm32"))] display_handle: event_loop::OwnedDisplayHandle,
     ) {
-        // wgpu 30: Instance::new takes InstanceDescriptor by value, and
-        // InstanceDescriptor does not implement Default. Use the helper
-        // constructor, overriding only the fields we care about.
         let mut flags = InstanceFlags::from_env_or_default();
         flags |= InstanceFlags::ALLOW_UNDERLYING_NONCOMPLIANT_ADAPTER;
 
         let instance_descriptor = InstanceDescriptor {
-            backends: Backends::GL,
+            backends: Backends::VULKAN,
             flags,
             ..InstanceDescriptor::new_without_display_handle()
         };
@@ -142,11 +139,9 @@ impl App {
         #[cfg(not(target_arch = "wasm32"))]
         let instance_descriptor = instance_descriptor.with_display_handle(Box::new(display_handle));
         let instance = Instance::new(instance_descriptor);
-        let surface = instance.create_surface(window.clone()).unwrap();
-
-        // let surface = instance
-        //     .create_surface(window.clone())
-        //     .expect("Failed to create surface");
+        let surface = instance
+            .create_surface(window.clone())
+            .expect("Failed to create surface");
 
         // wgpu 30: RequestAdapterOptions has a new required field.
         let adapter = pollster::block_on(instance.request_adapter(&RequestAdapterOptions {
@@ -158,12 +153,12 @@ impl App {
         .expect("No suitable GPU adapter found");
 
         let info = adapter.get_info();
-        println!("=== Adapter ===");
-        println!("  Name    : {}", info.name);
-        println!("  Backend : {:?}", info.backend);
-        println!("  Driver  : {}", info.driver);
-        println!("  Device  : {}", info.device);
-        println!("===============");
+        println!("==== Adapter ====");
+        println!("Name    : {}", info.name);
+        println!("Backend : {:?}", info.backend);
+        println!("Driver  : {}", info.driver);
+        println!("Device  : {}", info.device);
+        println!("=================");
 
         let adapter_features = adapter.features();
         let features =
@@ -176,6 +171,7 @@ impl App {
         // wgpu 30: DeviceDescriptor has a new `experimental_features` field.
         let (device, queue) = pollster::block_on(adapter.request_device(&DeviceDescriptor {
             label: Some("Rayforge Device"),
+            default_queue: Default::default(),
             required_features: features,
             required_limits: Limits::downlevel_defaults(),
             memory_hints: Default::default(),
@@ -192,7 +188,7 @@ impl App {
         let surface_format = surface_caps
             .formats
             .iter()
-            .find(|f| f.is_srgb())
+            .find(|f| f.has_srgb_suffix())
             .copied()
             .unwrap_or(surface_caps.formats[0]);
 
@@ -1103,6 +1099,7 @@ fn clear_accum_view(device: &Device, queue: &Queue, view: &TextureView) {
 fn create_accum_texture(device: &Device, width: u32, height: u32) -> Texture {
     device.create_texture(&TextureDescriptor {
         label: Some("Accumulation Texture"),
+        texture_binding_view_dimension: Default::default(),
         size: Extent3d {
             width,
             height,
