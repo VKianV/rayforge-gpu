@@ -41,12 +41,17 @@ use winit::{
 #[derive(Clone, Copy, Pod, Zeroable)]
 struct CameraUniform {
     lookfrom: [f32; 3],
+    pad0: f32,
     lookat: [f32; 3],
+    pad1: f32,
     vup: [f32; 3],
     vfov: f32,
     pixel_delta_u: [f32; 3],
+    pad2: f32,
     pixel_delta_v: [f32; 3],
+    pad3: f32,
     top_left_pixel: [f32; 3],
+    pad4: f32,
     defocus_disk_u: [f32; 3],
     defocus_angle: f32,
     defocus_disk_v: [f32; 3],
@@ -56,11 +61,6 @@ struct CameraUniform {
     samples_per_pixel: u32,
     max_depth: u32,
     frame_index: u32,
-    pad0: f32,
-    pad1: f32,
-    pad2: f32,
-    pad3: f32,
-    pad4: f32,
     pad5: u32,
     pad6: u32,
     pad7: u32,
@@ -72,11 +72,11 @@ struct GpuSphere {
     center: [f32; 3], // offset 0
     radius: f32,      // offset 12
     mat_type: u32,    // offset 16
-    albedo: [f32; 3], // offset 32
-    fuzz_or_ior: f32, // offset 44
     pad0: u32,        // offset 20 (WGSL alignment)
     pad1: u32,        // offset 24
     pad2: u32,        // offset 28
+    albedo: [f32; 3], // offset 32
+    fuzz_or_ior: f32, // offset 44
 }
 
 // ---------------------------------------------------------------------------
@@ -523,12 +523,17 @@ impl App {
 
         CameraUniform {
             lookfrom: self.lookfrom,
+            pad0: 0.0,
             lookat: self.lookat,
+            pad1: 0.0,
             vup: self.vup,
             vfov: self.vfov,
             pixel_delta_u,
+            pad2: 0.0,
             pixel_delta_v,
+            pad3: 0.0,
             top_left_pixel,
+            pad4: 0.0,
             defocus_disk_u,
             defocus_angle: self.defocus_angle,
             defocus_disk_v,
@@ -538,11 +543,6 @@ impl App {
             samples_per_pixel: self.samples_per_dispatch,
             max_depth: self.max_depth,
             frame_index: self.frame_index,
-            pad0: 0.0,
-            pad1: 0.0,
-            pad2: 0.0,
-            pad3: 0.0,
-            pad4: 0.0,
             pad5: 0,
             pad6: 0,
             pad7: 0,
