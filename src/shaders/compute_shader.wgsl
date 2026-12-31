@@ -68,9 +68,9 @@ var accum_in: texture_2d<f32>;
 var accum_out: texture_storage_2d<rgba16float, write>;
 
 @compute @workgroup_size(8, 8, 1)
-fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
-    let x = gid.x;
-    let y = gid.y;
+fn main(@builtin(global_invocation_id) global_invocation_id: vec3<u32>) {
+    let x = global_invocation_id.x;
+    let y = global_invocation_id.y;
 
     if x >= camera.image_width || y >= camera.image_height {
         return;

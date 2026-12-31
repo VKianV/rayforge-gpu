@@ -2,7 +2,8 @@
 //! Tries Vulkan first, falls back to OpenGL (GLES) backend.
 //! Tuned for older hardware (Intel HD Graphics 4600 / Haswell).
 
-use bytemuck::{Pod, Zeroable};
+use bytemuck::{bytes_of, cast_slice, Pod, Zeroable};
+use pollster::block_on;
 use std::{
     io::{self, Write},
     sync::Arc,
@@ -143,8 +144,7 @@ impl App {
             .create_surface(window.clone())
             .expect("Failed to create surface");
 
-        // wgpu 30: RequestAdapterOptions has a new required field.
-        let adapter = pollster::block_on(instance.request_adapter(&RequestAdapterOptions {
+        let adapter = block_on(instance.request_adapter(&RequestAdapterOptions {
             power_preference: PowerPreference::HighPerformance,
             compatible_surface: Some(&surface),
             force_fallback_adapter: false,
@@ -153,6 +153,7 @@ impl App {
         .expect("No suitable GPU adapter found");
 
         let info = adapter.get_info();
+        println!("{:#?}", info);
         println!("==== Adapter ====");
         println!("Name    : {}", info.name);
         println!("Backend : {:?}", info.backend);
@@ -169,8 +170,8 @@ impl App {
             };
 
         // wgpu 30: DeviceDescriptor has a new `experimental_features` field.
-        let (device, queue) = pollster::block_on(adapter.request_device(&DeviceDescriptor {
-            label: Some("Rayforge Device"),
+        let (device, queue) = block_on(adapter.request_device(&DeviceDescriptor {
+            label: Some("Rayforge Device & Queue"),
             default_queue: Default::default(),
             required_features: features,
             required_limits: Limits::downlevel_defaults(),
@@ -184,27 +185,27 @@ impl App {
         self.width = size.width.max(1);
         self.height = size.height.max(1);
 
-        let surface_caps = surface.get_capabilities(&adapter);
-        let surface_format = surface_caps
+        let surface_capabilities = surface.get_capabilities(&adapter);
+        let surface_format = surface_capabilities
             .formats
             .iter()
             .find(|f| f.has_srgb_suffix())
             .copied()
-            .unwrap_or(surface_caps.formats[0]);
+            .unwrap_or(surface_capabilities.formats[0]);
 
         // wgpu 30: SurfaceConfiguration has a new `color_space` field.
-        let config = SurfaceConfiguration {
+        let surface_config = SurfaceConfiguration {
             usage: TextureUsages::RENDER_ATTACHMENT,
             format: surface_format,
             width: self.width,
             height: self.height,
             present_mode: PresentMode::Fifo,
-            alpha_mode: surface_caps.alpha_modes[0],
+            alpha_mode: surface_capabilities.alpha_modes[0],
             view_formats: vec![],
             desired_maximum_frame_latency: 2,
             color_space: SurfaceColorSpace::Srgb,
         };
-        surface.configure(&device, &config);
+        surface.configure(&device, &surface_config);
 
         let accum_texture_a = create_accum_texture(&device, self.width, self.height);
         let accum_view_a = accum_texture_a.create_view(&Default::default());
@@ -216,15 +217,15 @@ impl App {
 
         let camera_uniform = self.build_camera_uniform();
         let camera_buffer = device.create_buffer_init(&util::BufferInitDescriptor {
-            label: Some("Camera Uniform"),
-            contents: bytemuck::bytes_of(&camera_uniform),
+            label: Some("Camera Uniform Buffer"),
+            contents: bytes_of(&camera_uniform),
             usage: BufferUsages::UNIFORM | BufferUsages::COPY_DST,
         });
 
         let spheres = Self::scene_spheres();
         let sphere_buffer = device.create_buffer_init(&util::BufferInitDescriptor {
-            label: Some("Spheres"),
-            contents: bytemuck::cast_slice(&spheres),
+            label: Some("Spheres Buffer"),
+            contents: cast_slice(&spheres),
             usage: BufferUsages::STORAGE,
         });
 
@@ -233,57 +234,58 @@ impl App {
             source: ShaderSource::Wgsl(include_str!("shaders/compute_shader.wgsl").into()),
         });
 
-        let compute_bgl = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
-            label: Some("Compute BGL"),
-            entries: &[
-                BindGroupLayoutEntry {
-                    binding: 0,
-                    visibility: ShaderStages::COMPUTE,
-                    ty: BindingType::Buffer {
-                        ty: BufferBindingType::Uniform,
-                        has_dynamic_offset: false,
-                        min_binding_size: None,
+        let compute_bind_group_layout =
+            device.create_bind_group_layout(&BindGroupLayoutDescriptor {
+                label: Some("Compute Bind Group Layout"),
+                entries: &[
+                    BindGroupLayoutEntry {
+                        binding: 0,
+                        visibility: ShaderStages::COMPUTE,
+                        ty: BindingType::Buffer {
+                            ty: BufferBindingType::Uniform,
+                            has_dynamic_offset: false,
+                            min_binding_size: None,
+                        },
+                        count: None,
                     },
-                    count: None,
-                },
-                BindGroupLayoutEntry {
-                    binding: 1,
-                    visibility: ShaderStages::COMPUTE,
-                    ty: BindingType::Buffer {
-                        ty: BufferBindingType::Storage { read_only: true },
-                        has_dynamic_offset: false,
-                        min_binding_size: None,
+                    BindGroupLayoutEntry {
+                        binding: 1,
+                        visibility: ShaderStages::COMPUTE,
+                        ty: BindingType::Buffer {
+                            ty: BufferBindingType::Storage { read_only: true },
+                            has_dynamic_offset: false,
+                            min_binding_size: None,
+                        },
+                        count: None,
                     },
-                    count: None,
-                },
-                BindGroupLayoutEntry {
-                    binding: 2,
-                    visibility: ShaderStages::COMPUTE,
-                    ty: BindingType::Texture {
-                        sample_type: TextureSampleType::Float { filterable: false },
-                        view_dimension: TextureViewDimension::D2,
-                        multisampled: false,
+                    BindGroupLayoutEntry {
+                        binding: 2,
+                        visibility: ShaderStages::COMPUTE,
+                        ty: BindingType::Texture {
+                            sample_type: TextureSampleType::Float { filterable: false },
+                            view_dimension: TextureViewDimension::D2,
+                            multisampled: false,
+                        },
+                        count: None,
                     },
-                    count: None,
-                },
-                BindGroupLayoutEntry {
-                    binding: 3,
-                    visibility: ShaderStages::COMPUTE,
-                    ty: BindingType::StorageTexture {
-                        access: StorageTextureAccess::WriteOnly,
-                        format: TextureFormat::Rgba16Float,
-                        view_dimension: TextureViewDimension::D2,
+                    BindGroupLayoutEntry {
+                        binding: 3,
+                        visibility: ShaderStages::COMPUTE,
+                        ty: BindingType::StorageTexture {
+                            access: StorageTextureAccess::WriteOnly,
+                            format: TextureFormat::Rgba16Float,
+                            view_dimension: TextureViewDimension::D2,
+                        },
+                        count: None,
                     },
-                    count: None,
-                },
-            ],
-        });
+                ],
+            });
 
         // wgpu 30: `bind_group_layouts` is now a slice of Option<&BindGroupLayout>,
         // and `push_constant_ranges` was replaced by `immediate_size: u32`.
         let compute_pipeline_layout = device.create_pipeline_layout(&PipelineLayoutDescriptor {
             label: Some("Compute Pipeline Layout"),
-            bind_group_layouts: &[Some(&compute_bgl)],
+            bind_group_layouts: &[Some(&compute_bind_group_layout)],
             immediate_size: 0,
         });
 
@@ -299,7 +301,7 @@ impl App {
         let make_compute_bg = |input: &TextureView, output: &TextureView| {
             device.create_bind_group(&BindGroupDescriptor {
                 label: Some("Compute Bind Group"),
-                layout: &compute_bgl,
+                layout: &compute_bind_group_layout,
                 entries: &[
                     BindGroupEntry {
                         binding: 0,
@@ -330,31 +332,32 @@ impl App {
             ..Default::default()
         });
 
-        let render_bgl = device.create_bind_group_layout(&BindGroupLayoutDescriptor {
-            label: Some("Render BGL"),
-            entries: &[
-                BindGroupLayoutEntry {
-                    binding: 0,
-                    visibility: ShaderStages::FRAGMENT,
-                    ty: BindingType::Texture {
-                        sample_type: TextureSampleType::Float { filterable: true },
-                        view_dimension: TextureViewDimension::D2,
-                        multisampled: false,
+        let render_bind_group_layout =
+            device.create_bind_group_layout(&BindGroupLayoutDescriptor {
+                label: Some("Render Bind Group Layout"),
+                entries: &[
+                    BindGroupLayoutEntry {
+                        binding: 0,
+                        visibility: ShaderStages::FRAGMENT,
+                        ty: BindingType::Texture {
+                            sample_type: TextureSampleType::Float { filterable: true },
+                            view_dimension: TextureViewDimension::D2,
+                            multisampled: false,
+                        },
+                        count: None,
                     },
-                    count: None,
-                },
-                BindGroupLayoutEntry {
-                    binding: 1,
-                    visibility: ShaderStages::FRAGMENT,
-                    ty: BindingType::Sampler(SamplerBindingType::Filtering),
-                    count: None,
-                },
-            ],
-        });
+                    BindGroupLayoutEntry {
+                        binding: 1,
+                        visibility: ShaderStages::FRAGMENT,
+                        ty: BindingType::Sampler(SamplerBindingType::Filtering),
+                        count: None,
+                    },
+                ],
+            });
 
         let render_pipeline_layout = device.create_pipeline_layout(&PipelineLayoutDescriptor {
             label: Some("Render Pipeline Layout"),
-            bind_group_layouts: &[Some(&render_bgl)],
+            bind_group_layouts: &[Some(&render_bind_group_layout)],
             immediate_size: 0,
         });
 
@@ -369,13 +372,13 @@ impl App {
             layout: Some(&render_pipeline_layout),
             vertex: VertexState {
                 module: &display_shader,
-                entry_point: Some("vs_main"),
+                entry_point: Some("vertex_shader_main"),
                 buffers: &[],
                 compilation_options: Default::default(),
             },
             fragment: Some(FragmentState {
                 module: &display_shader,
-                entry_point: Some("fs_main"),
+                entry_point: Some("fragment_shader_main"),
                 targets: &[Some(ColorTargetState {
                     format: surface_format,
                     blend: None,
@@ -396,7 +399,7 @@ impl App {
         let make_render_bg = |view: &TextureView| {
             device.create_bind_group(&BindGroupDescriptor {
                 label: Some("Render Bind Group"),
-                layout: &render_bgl,
+                layout: &render_bind_group_layout,
                 entries: &[
                     BindGroupEntry {
                         binding: 0,
@@ -416,7 +419,7 @@ impl App {
         self.device = Some(device);
         self.queue = Some(queue);
         self.surface = Some(surface);
-        self.surface_config = Some(config);
+        self.surface_config = Some(surface_config);
         self.compute_pipeline = Some(compute_pipeline);
         self.render_pipeline = Some(render_pipeline);
         self.camera_buffer = Some(camera_buffer);
@@ -613,15 +616,27 @@ impl App {
         self.frame_index = 0;
         self.write_to_b = true;
 
-        let device = self.device.as_ref().unwrap();
-        let queue = self.queue.as_ref().unwrap();
-        let surface = self.surface.as_ref().unwrap();
+        let device = self
+            .device
+            .as_ref()
+            .expect("couldn't get device as a referance");
+        let queue = self
+            .queue
+            .as_ref()
+            .expect("couldn't get queue as a referance");
+        let surface = self
+            .surface
+            .as_ref()
+            .expect("couldn't get surface as a referance");
 
-        let mut config = self.surface_config.take().unwrap();
-        config.width = new_width;
-        config.height = new_height;
-        surface.configure(device, &config);
-        self.surface_config = Some(config);
+        let mut surface_config = self
+            .surface_config
+            .take()
+            .expect("couldn't take surface_config as an owned value");
+        surface_config.width = new_width;
+        surface_config.height = new_height;
+        surface.configure(device, &surface_config);
+        self.surface_config = Some(surface_config);
 
         let accum_texture_a = create_accum_texture(device, new_width, new_height);
         let accum_view_a = accum_texture_a.create_view(&Default::default());
@@ -631,14 +646,23 @@ impl App {
         let accum_view_b = accum_texture_b.create_view(&Default::default());
         clear_accum_view(device, queue, &accum_view_b);
 
-        let camera_buffer = self.camera_buffer.as_ref().unwrap();
-        let sphere_buffer = self.sphere_buffer.as_ref().unwrap();
-        let sampler = self.sampler.as_ref().unwrap();
+        let camera_buffer = self
+            .camera_buffer
+            .as_ref()
+            .expect("couldn't get camera_buffer as a referance");
+        let sphere_buffer = self
+            .sphere_buffer
+            .as_ref()
+            .expect("couldn't get sphere_buffer as a referance");
+        let sampler = self
+            .sampler
+            .as_ref()
+            .expect("couldn't get sampler as a refereance");
 
         let compute_bgl = self
             .compute_pipeline
             .as_ref()
-            .unwrap()
+            .expect("couldn't get compute_pipeline as a referance")
             .get_bind_group_layout(0);
 
         let make_compute_bg = |input: &TextureView, output: &TextureView| {
@@ -668,16 +692,16 @@ impl App {
         let compute_bind_group_ab = make_compute_bg(&accum_view_a, &accum_view_b);
         let compute_bind_group_ba = make_compute_bg(&accum_view_b, &accum_view_a);
 
-        let render_bgl = self
+        let render_bind_group_layout = self
             .render_pipeline
             .as_ref()
-            .unwrap()
+            .expect("couldn't get render_pipeline as a referance")
             .get_bind_group_layout(0);
 
-        let make_render_bg = |view: &TextureView| {
+        let make_render_bind_group = |view: &TextureView| {
             device.create_bind_group(&BindGroupDescriptor {
                 label: Some("Render Bind Group"),
-                layout: &render_bgl,
+                layout: &render_bind_group_layout,
                 entries: &[
                     BindGroupEntry {
                         binding: 0,
@@ -690,8 +714,8 @@ impl App {
                 ],
             })
         };
-        let render_bind_group_a = make_render_bg(&accum_view_a);
-        let render_bind_group_b = make_render_bg(&accum_view_b);
+        let render_bind_group_a = make_render_bind_group(&accum_view_a);
+        let render_bind_group_b = make_render_bind_group(&accum_view_b);
 
         self.accum_texture_a = Some(accum_texture_a);
         self.accum_texture_b = Some(accum_texture_b);
@@ -704,15 +728,26 @@ impl App {
     }
 
     fn render_frame(&mut self) {
-        let device = self.device.as_ref().unwrap();
-        let queue = self.queue.as_ref().unwrap();
-        let surface = self.surface.as_ref().unwrap();
+        let device = self
+            .device
+            .as_ref()
+            .expect("couldn't get device as a referance");
+        let queue = self
+            .queue
+            .as_ref()
+            .expect("couldn't get queue as a referance");
+        let surface = self
+            .surface
+            .as_ref()
+            .expect("couldn't get surface as a referance");
 
-        let cam = self.build_camera_uniform();
+        let camera_uniform = self.build_camera_uniform();
         queue.write_buffer(
-            self.camera_buffer.as_ref().unwrap(),
+            self.camera_buffer
+                .as_ref()
+                .expect("couldn't get cammera buffer as a refernace"),
             0,
-            bytemuck::bytes_of(&cam),
+            bytes_of(&camera_uniform),
         );
 
         // wgpu 30: get_current_texture returns CurrentSurfaceTexture (not Result).
@@ -721,7 +756,11 @@ impl App {
             CurrentSurfaceTexture::Success(frame) => frame,
             CurrentSurfaceTexture::Suboptimal(frame) => frame,
             CurrentSurfaceTexture::Outdated | CurrentSurfaceTexture::Lost => {
-                let size = self.window.as_ref().unwrap().inner_size();
+                let size = self
+                    .window
+                    .as_ref()
+                    .expect("couldn't get window")
+                    .inner_size();
                 self.resize(size.width, size.height);
                 return;
             }
@@ -734,32 +773,44 @@ impl App {
             label: Some("Frame Encoder"),
         });
 
-        let (compute_bg, render_bg) = if self.write_to_b {
+        let (compute_bind_group, render_bind_group) = if self.write_to_b {
             (
-                self.compute_bind_group_ab.as_ref().unwrap(),
-                self.render_bind_group_b.as_ref().unwrap(),
+                self.compute_bind_group_ab
+                    .as_ref()
+                    .expect("couldn't get compute_bind_group_ab as a refernace"),
+                self.render_bind_group_b
+                    .as_ref()
+                    .expect("couldn't get render_bind_group_b as a refernace"),
             )
         } else {
             (
-                self.compute_bind_group_ba.as_ref().unwrap(),
-                self.render_bind_group_a.as_ref().unwrap(),
+                self.compute_bind_group_ba
+                    .as_ref()
+                    .expect("couldn't get compute_bind_group_ab as a refernace"),
+                self.render_bind_group_a
+                    .as_ref()
+                    .expect("couldn't get render_bind_group_b as a refernace"),
             )
         };
 
         {
-            let mut cpass = encoder.begin_compute_pass(&ComputePassDescriptor {
+            let mut compute_pass = encoder.begin_compute_pass(&ComputePassDescriptor {
                 label: Some("Path Trace"),
                 timestamp_writes: None,
             });
-            cpass.set_pipeline(self.compute_pipeline.as_ref().unwrap());
-            cpass.set_bind_group(0, compute_bg, &[]);
+            compute_pass.set_pipeline(
+                self.compute_pipeline
+                    .as_ref()
+                    .expect("couldn't get compute_pipeline as a referance"),
+            );
+            compute_pass.set_bind_group(0, compute_bind_group, &[]);
             let wg_x = (self.width + 7) / 8;
             let wg_y = (self.height + 7) / 8;
-            cpass.dispatch_workgroups(wg_x, wg_y, 1);
+            compute_pass.dispatch_workgroups(wg_x, wg_y, 1);
         }
 
         {
-            let mut rpass = encoder.begin_render_pass(&RenderPassDescriptor {
+            let mut render_pass = encoder.begin_render_pass(&RenderPassDescriptor {
                 label: Some("Display"),
                 color_attachments: &[Some(RenderPassColorAttachment {
                     view: &view,
@@ -777,9 +828,13 @@ impl App {
                 // wgpu 30: new required field.
                 multiview_mask: None,
             });
-            rpass.set_pipeline(self.render_pipeline.as_ref().unwrap());
-            rpass.set_bind_group(0, render_bg, &[]);
-            rpass.draw(0..3, 0..1);
+            render_pass.set_pipeline(
+                self.render_pipeline
+                    .as_ref()
+                    .expect("couldn't get render_pipeline as a referance"),
+            );
+            render_pass.set_bind_group(0, render_bind_group, &[]);
+            render_pass.draw(0..3, 0..1);
         }
 
         queue.submit(Some(encoder.finish()));
@@ -809,13 +864,13 @@ impl ApplicationHandler for App {
             return;
         }
 
-        let attrs = Window::default_attributes()
+        let attributes = Window::default_attributes()
             .with_title("Sopener")
             .with_inner_size(LogicalSize::new(self.width, self.height));
 
         let window = Arc::new(
             event_loop
-                .create_window(attrs)
+                .create_window(attributes)
                 .expect("Failed to create window"),
         );
 
